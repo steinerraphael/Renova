@@ -97,17 +97,21 @@ function tradeBankTotals(list){
  return {included,material:sum('bank_material_gross'),external:sum('bank_external_gross'),other:sum('bank_other_gross'),own,cash,full:cash==null?null:Math.round((cash+own)*100)/100};
 }
 const tradeValues=x=>[x.bank_material_gross,x.bank_external_gross,x.bank_other_gross,tradeCash(x),x.bank_self_value,tradeFull(x)];
-const tradeHeaders=['Gewerk','Fremdarbeiten (Umfang)','Eigenarbeiten (Umfang)','Material €','Fremdleistung €','Sonstiges €','Zahlungsbedarf €','Eigenleistung (Wert) €','Gesamtwert €'];
+const tradeHeaders=['Gewerk','Fremdarbeiten','Eigenarbeiten','Material / Sonstiges (€)','Fremdleistung (€)','Eigenleistung – Wert (€)','Zahlungsbedarf (€)'];
+const bankMaterialOther=x=>x.bank_material_gross==null||x.bank_other_gross==null?null:Math.round((Number(x.bank_material_gross)+Number(x.bank_other_gross))*100)/100;
+const bankSummaryValues=x=>[bankMaterialOther(x),x.bank_external_gross,x.bank_self_value,tradeCash(x)];
+const bankSummaryTotals=t=>[t.material==null||t.other==null?null:Math.round((t.material+t.other)*100)/100,t.external,t.own,t.cash];
+const bankWorkText=v=>String(v??'').trim().replace(/\s*\n\s*/g,'; ').replace(/\s+/g,' ');
 function tradeBankTable(list){
  const t=tradeBankTotals(list);
- let html='<div class="tablewrap"><table><thead><tr>'+tradeHeaders.map(k=>'<th>'+esc(k)+'</th>').join('')+'</tr></thead><tbody>';
+ let html='<div class="tablewrap"><table class="bank-compact"><colgroup><col style="width:13%"><col style="width:20%"><col style="width:20%"><col style="width:12%"><col style="width:11%"><col style="width:12%"><col style="width:12%"></colgroup><thead><tr>'+tradeHeaders.map((k,i)=>'<th'+(i>=3?' style="text-align:right"':'')+'>'+esc(k)+'</th>').join('')+'</tr></thead><tbody>';
  for(const x of list){
   html+='<tr><td><strong>'+esc(x.name)+'</strong></td>';
-  for(const v of [x.bank_external_work,x.bank_self_work])html+='<td style="white-space:pre-wrap">'+esc(v||'–')+'</td>';
-  for(const v of tradeValues(x))html+='<td>'+esc(eur(v))+'</td>';
+  for(const v of [x.bank_external_work,x.bank_self_work])html+='<td>'+esc(bankWorkText(v)||'–')+'</td>';
+  bankSummaryValues(x).forEach((v,i)=>{html+='<td style="text-align:right;white-space:nowrap;'+(i===3?'font-weight:700':'')+'">'+esc(eur(v))+'</td>'});
   html+='</tr>';
  }
- return html+'</tbody><tfoot><tr><th colspan="3">Summe</th>'+[t.material,t.external,t.other,t.cash,t.own,t.full].map(v=>'<th>'+esc(eur(v))+'</th>').join('')+'</tr></tfoot></table></div>';
+ return html+'</tbody><tfoot><tr><th colspan="3">Gesamtsumme</th>'+bankSummaryTotals(t).map(v=>'<th style="text-align:right;white-space:nowrap">'+esc(eur(v))+'</th>').join('')+'</tr></tfoot></table></div>';
 }
 function tradeFinancing(){
  if(store.tradeFinanceMode==='measures')return '<div class="section">'+button('← Gewerke & Bankübersicht','trade-fin-mode:trades','btn primary')+'</div>'+financing();
@@ -161,23 +165,27 @@ async function saveTradeFinance(form){
 function tradeFinanceExport(){
  const {grouped,unassigned}=tradeFinanceRows(),t=tradeBankTotals(grouped);
  if(!t.included.length){toast('Bitte zuerst Gewerke für die Bank auswählen.',true);return}
- const q=v=>'"'+String(v??'').replace(/^[=+\-@\t\r]/,"'$&").replaceAll('"','""')+'"',n=v=>v==null?'':Number(v).toFixed(2).replace('.',',');
- const lines=[['Projekt',store.project.name],['Stand',new Date().toLocaleDateString('de-DE')],['Planungsstand – Eigenleistung keine Barausgabe, Förderungen nicht abgezogen'],['Enthaltene Gewerke',t.included.length,'von',grouped.length],['Nicht zugeordnete Kostenpositionen',unassigned.length],tradeHeaders,...t.included.map(x=>[x.name,x.bank_external_work,x.bank_self_work,...tradeValues(x).map(n)]),['Summe','','',...[t.material,t.external,t.other,t.cash,t.own,t.full].map(n)]];
- const u=URL.createObjectURL(new Blob(['\ufeff'+lines.map(r=>r.map(q).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=u;a.download='RENOVA-Bankuebersicht-Gewerke.csv';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);
+ const q=v=>'"'+String(v??'').replace(/^\s*[=+\-@\t\r]/,"'$&").replaceAll('"','""')+'"',n=v=>v==null?'':Number(v).toFixed(2).replace('.',',');
+ const pending=grouped.filter(x=>x.bank_scope==='unreviewed').length;
+ const lines=[['Sanierungskostenaufstellung',store.project.name],['Stand',new Date().toLocaleDateString('de-DE')],[],tradeHeaders,...t.included.map(x=>[x.name,bankWorkText(x.bank_external_work),bankWorkText(x.bank_self_work),...bankSummaryValues(x).map(n)]),['Gesamtsumme','','',...bankSummaryTotals(t).map(n)],[],['Hinweis','Zahlungsbedarf brutto; Eigenleistung ist ein Arbeitswert und nicht enthalten. Vor Abzug von Fördermitteln, Eigenkapital und bereits gezahlten Beträgen. Anerkennung durch Bank vorbehalten.']];
+ if(pending||unassigned.length)lines.push(['Planungsstand','Teilübersicht: '+pending+' Gewerke ungeprüft; '+unassigned.length+' Kostenpositionen ohne Gewerk nicht enthalten.']);
+ const u=URL.createObjectURL(new Blob(['\ufeff'+lines.map(r=>r.map(q).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=u;a.download='RENOVA-Sanierungskosten-Bank.csv';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);
 }
 function tradeFinancePrint(){
  const {grouped,unassigned}=tradeFinanceRows(),t=tradeBankTotals(grouped);
  if(!t.included.length){toast('Bitte zuerst Gewerke für die Bank auswählen.',true);return}
  const w=window.open('','_blank');if(!w){toast('Bitte Pop-ups für die Druckansicht erlauben.',true);return}
  w.opener=null;
- let html='<!doctype html><html lang="de"><head><meta charset="utf-8"><title>RENOVA – Sanierungskosten und Eigenleistungen</title><style>@page{size:A4 landscape;margin:12mm}body{font:12px Arial,sans-serif;color:#222}h1{font-size:23px}table{border-collapse:collapse;width:100%;font-size:10px}th,td{border-bottom:1px solid #ccc;padding:6px;text-align:left;vertical-align:top}tr{break-inside:avoid}thead{display:table-header-group}tfoot{font-weight:bold;background:#eee}button{padding:10px}@media print{button{display:none}}</style></head><body>';
- html+='<h1>Sanierungskostenaufstellung – Eigen- und Fremdleistungen</h1><p>'+esc(store.project.name)+' · Stand '+esc(new Date().toLocaleDateString('de-DE'))+' · Planungsstand</p>';
- html+='<p>Budget: '+esc(eur(store.project.budget))+' | Zahlungsbedarf: '+esc(eur(t.cash))+' | Eigenleistungswert: '+esc(eur(t.own))+' | Gesamtwert: '+esc(eur(t.full))+'</p>'+tradeBankTable(t.included);
- html+='<p>Enthalten: '+t.included.length+' von '+grouped.length+' Gewerken. Noch zu prüfen: '+grouped.filter(x=>x.bank_scope==='unreviewed').length+'. Nicht zugeordnete Kostenpositionen: '+unassigned.length+'.</p><p>Alle zahlungswirksamen Beträge brutto; Eigenleistung ist ein geschätzter Arbeitswert und keine Barausgabe. Fördermittel, bereits geleistete Zahlungen und Eigenkapital wurden nicht abgezogen. Anerkennung durch die Bank vorbehalten.</p><p><button onclick="window.print()">Drucken / als PDF speichern</button></p></body></html>';
+ const pending=grouped.filter(x=>x.bank_scope==='unreviewed').length;
+ let html='<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Sanierungskostenaufstellung</title><style>@page{size:A4 landscape;margin:12mm}*{box-sizing:border-box}body{font:11px/1.4 Arial,sans-serif;color:#202b27;margin:0}header{border-top:5px solid #365d49;padding:13px 0 10px}h1{font-size:22px;letter-spacing:-.4px;margin:0 0 4px}p{margin:5px 0}.meta{color:#53635b;font-size:11px}.summary{display:flex;gap:12px;margin:8px 0 16px}.summary div{flex:1;background:#f2f5f2;border-top:2px solid #365d49;padding:9px 12px}.summary small{display:block;color:#53635b;font-size:10px}.summary strong{font-size:18px;font-variant-numeric:tabular-nums}table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:10px}th,td{border-bottom:1px solid #d5ddd7;padding:7px 5px;text-align:left;vertical-align:top;overflow-wrap:anywhere}thead{display:table-header-group}thead th{background:#e8eee9;color:#284737;font-size:9px}tbody tr:nth-child(even){background:#f7f9f7}tr{break-inside:avoid}tfoot{display:table-row-group;background:#e8eee9;font-weight:bold}tfoot th{border-top:2px solid #365d49}footer{margin-top:12px;font-size:10px;color:#53635b;break-inside:avoid}button{padding:9px 16px;border:0;border-radius:5px;background:#365d49;color:white;font:inherit;cursor:pointer}@media print{button{display:none}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}}@media screen{body{max-width:1120px;padding:24px;margin:auto}}</style></head><body>';
+ html+='<header><h1>Sanierungskostenaufstellung</h1><p class="meta">'+esc(store.project.name)+' · Stand '+esc(new Date().toLocaleDateString('de-DE'))+' · Planung</p></header>';
+ html+='<section class="summary"><div><small>Sanierungsbudget</small><strong>'+esc(eur(store.project.budget))+'</strong></div><div><small>Zahlungsbedarf (brutto)</small><strong>'+esc(eur(t.cash))+'</strong></div><div><small>Eigenleistungswert</small><strong>'+esc(eur(t.own))+'</strong></div></section>';
+ html+=tradeBankTable(t.included);
+ html+='<footer><p>Zahlungsbedarf = Material, sonstige Kosten und Fremdleistung. Eigenleistung ist ein geschätzter Arbeitswert und nicht enthalten. Beträge vor Abzug von Fördermitteln, Eigenkapital und bereits geleisteten Zahlungen. Anerkennung durch die Bank vorbehalten.</p>';
+ if(pending||unassigned.length)html+='<p>Teilübersicht: '+pending+' Gewerke noch ungeprüft; '+unassigned.length+' Kostenpositionen ohne Gewerk nicht enthalten.</p>';
+ html+='</footer><p><button onclick="window.print()">Drucken / als PDF speichern</button></p></body></html>';
  w.document.write(html);w.document.close();w.focus();
 }
-
-
 const propertyIntervals={monthly:12,bimonthly:6,quarterly:4,semiannual:2,annual:1,once:0};
 const propertyTemplates=[['Müllabfuhr','waste','fixed','quarterly'],['Grundsteuer','taxes','fixed','quarterly'],['Wohngebäudeversicherung','insurance','fixed','annual'],['Strom','utilities','variable','monthly'],['Wasser / Abwasser','utilities','variable','quarterly'],['Fernwärme / Heizung','utilities','variable','monthly'],['Internet','telecom','fixed','monthly'],['Wartung Heizung','maintenance','fixed','annual'],['Schornsteinfeger','maintenance','fixed','annual'],['Instandhaltungsrücklage','reserves','reserve','monthly'],['Darlehensrate','financing','fixed','monthly'],['Haus- und Grundbesitzerhaftpflicht','insurance','fixed','annual'],['Niederschlagswasser','utilities','fixed','annual'],['Straßenreinigung / Winterdienst','maintenance','fixed','annual']];
 function propertyAnnual(x){if(x.amount_gross==null||x.frequency==='once'||propertyIntervals[x.frequency]==null)return null;return Math.round(Number(x.amount_gross)*propertyIntervals[x.frequency]*100)/100}
